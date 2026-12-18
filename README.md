@@ -20,7 +20,7 @@ A composite action that prepares a runner to run devenv tasks. It works on macOS
 
 ### Example
 
-Pin the action to a commit, as for any other action:
+Pin the action to a commit of `main`, as you would any other action. Replace `<commit>` with the full hash:
 
 ```yaml
 steps:
@@ -28,13 +28,13 @@ steps:
     uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
   - name: Setup Devenv
-    uses: JadeCommunity/Actions/setup-devenv@c5cb09487ed47cf47d703f9c5b1ada4bbebb1b8f
+    uses: JadeCommunity/Actions/setup-devenv@<commit>
 
   - name: Run Tests
     run: devenv tasks run desktop:test
 ```
 
-A change in this repository reaches a workflow when the workflow updates the commit.
+A change here reaches a workflow only when the workflow changes its pin.
 
 ## Tests
 

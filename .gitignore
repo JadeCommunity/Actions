@@ -1,0 +1,10 @@
+.devenv/
+.devenv.flake.nix
+.direnv/
+result
+/.editorconfig
+/.rustfmt.toml
+/.pre-commit-config.yaml
+/.pi/mcp.json
+/.pi/extensions/
+/.agents/skills/

@@ -1,9 +1,9 @@
 name: Setup Devenv
-description: Prepares a runner to run devenv tasks. It installs Nix, restores the cache of the Nix store, installs devenv and enters the shell once.
+description: Prepares a runner to run devenv tasks. It installs Nix, restores the cache of the store paths that no binary cache serves, installs devenv and enters the shell once.
 
 inputs:
   cache-key-files:
-    description: Glob patterns, one per line, of the files whose contents make the key of the Nix store cache. They are relative to the workspace.
+    description: Glob patterns, one per line, of the files whose contents make the key of the Nix cache. They are relative to the workspace.
     default: |
       devenv.lock
       devenv.nix
@@ -15,28 +15,88 @@ inputs:
 runs:
   using: composite
   steps:
+    # The cache is a binary cache in a folder, with only the store paths that cache.nixos.org and devenv.cachix.org do
+    # not serve, such as the Rust toolchain and cargo gc. Nix fetches the rest from them. A tarball of the whole store
+    # took about 400 s to unpack on macOS (T-0087).
+    - name: Restore Nix Cache
+      id: restore-nix-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/nix-cache
+        key: nix-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(inputs.cache-key-files) }}
+        restore-keys: nix-cache-${{ runner.os }}-${{ runner.arch }}-
+
+    # The folder's paths carry no signature, so the substituter is trusted. Only this job writes the folder.
     - name: Install Nix
       uses: cachix/install-nix-action@v31
       with:
         extra_nix_config: |
-          extra-substituters = https://devenv.cachix.org
+          extra-substituters = https://devenv.cachix.org file://${{ runner.temp }}/nix-cache?trusted=1&priority=10
           extra-trusted-public-keys = devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=
 
-    - name: Cache Nix Store
-      uses: nix-community/cache-nix-action@v7
-      with:
-        primary-key: nix-${{ runner.os }}-${{ hashFiles(inputs.cache-key-files) }}
-        restore-prefixes-first-match: nix-${{ runner.os }}-
-        gc-max-store-size-linux: 5G
-        gc-max-store-size-macos: 5G
-
     # The devenv of nixpkgs (2.4.0) rejects the configuration of the Jade repositories, so the action installs the revision they are developed with (2.4.1).
+    # Evaluating its flake fetches its inputs, which took 45 s on Linux and 90 s on macOS. The cache keeps the store path
+    # that the flake gave, so a later run installs that path straight from devenv.cachix.org.
     - name: Install Devenv
       shell: bash
-      run: nix profile install github:cachix/devenv/e3f2634a300e0a638d8968863d83aa17b8b0d97a
+      env:
+        DEVENV_REVISION: e3f2634a300e0a638d8968863d83aa17b8b0d97a
+        NIX_CACHE: ${{ runner.temp }}/nix-cache
+      run: |
+        record="devenv-$DEVENV_REVISION"
+        mkdir -p "$RUNNER_TEMP/setup-devenv"
+        if [ -f "$NIX_CACHE/$record" ] && nix profile install "$(cat "$NIX_CACHE/$record")"; then
+          cp "$NIX_CACHE/$record" "$RUNNER_TEMP/setup-devenv/$record"
+        else
+          nix profile install "github:cachix/devenv/$DEVENV_REVISION"
+          readlink -f "$(command -v devenv)" | sed 's|^\(/nix/store/[^/]*\).*|\1|' > "$RUNNER_TEMP/setup-devenv/$record"
+        fi
 
     # Entering the shell generates the files that the tasks read.
     - name: Enter Devenv
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       run: devenv shell -- true
+
+    # On a new key, the folder is written again from the closure of the shell, its tasks, devenv and the patched nixpkgs
+    # that devenv builds, so paths that the project no longer uses leave it. nix copy adds a path to a binary cache only
+    # when its references are there, and skips the paths that are there. So the narinfo of each path that an HTTP
+    # substituter serves goes into the folder first, and leaves it after the copy.
+    - name: Fill Nix Cache
+      if: steps.restore-nix-cache.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        NIX_CACHE: ${{ runner.temp }}/nix-cache
+      run: |
+        shopt -s nullglob
+        roots=(.devenv/gc/* "$HOME/.nix-profile" /nix/store/*-devenv-nixpkgs-patched)
+        SUBSTITUTERS=$(nix config show substituters | tr ' ' '\n' | grep '^https://' | tr '\n' ' ')
+        export SUBSTITUTERS
+
+        sudo rm -rf "$NIX_CACHE"
+        mkdir -p "$NIX_CACHE"
+        nix path-info --recursive "${roots[@]}" | xargs -P 16 -n 1 bash -c '
+          hash=${1#/nix/store/}
+          hash=${hash%%-*}
+          for substituter in $SUBSTITUTERS; do
+            if curl --silent --fail --output "$NIX_CACHE/$hash.narinfo" "${substituter%/}/$hash.narinfo"; then
+              echo "$NIX_CACHE/$hash.narinfo"
+              exit 0
+            fi
+          done
+          rm -f "$NIX_CACHE/$hash.narinfo"
+        ' _ > "$RUNNER_TEMP/setup-devenv/upstream"
+
+        # Uncompressed, because the cache compresses the folder.
+        nix copy --to "file://$NIX_CACHE?compression=none" "${roots[@]}"
+        xargs rm -f < "$RUNNER_TEMP/setup-devenv/upstream"
+        cp "$RUNNER_TEMP"/setup-devenv/devenv-* "$NIX_CACHE/"
+        echo "$(ls "$NIX_CACHE" | grep -c '\.narinfo$') paths, $(du -sh "$NIX_CACHE" | cut -f1)"
+
+    - name: Save Nix Cache
+      if: steps.restore-nix-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ runner.temp }}/nix-cache
+        key: ${{ steps.restore-nix-cache.outputs.cache-primary-key }}

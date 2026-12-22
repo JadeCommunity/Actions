@@ -12,7 +12,7 @@ A composite action that prepares a runner to run devenv tasks. It works on macOS
 4. enters the devenv shell once, so the generated files exist,
 5. on a new cache key, writes the folder again from the closure of the shell and saves it.
 
-Nix fetches the rest of the shell from the binary caches. In Desktop's workflow, the action takes about 70 s on Linux and 135 s on macOS. A tarball of the whole store took 93 to 141 s on Linux and 475 to 514 s on macOS, where unpacking it took about 370 s (T-0087).
+Nix fetches the rest of the shell from the binary caches. In Host's workflow, the action takes about 70 s on Linux and 135 s on macOS. A tarball of the whole store took 93 to 141 s on Linux and 475 to 514 s on macOS, where unpacking it took about 370 s (T-0087).
 
 ### Inputs
 
@@ -34,7 +34,7 @@ steps:
     uses: JadeCommunity/Actions/setup-devenv@v1
 
   - name: Run Tests
-    run: devenv tasks run desktop:test
+    run: devenv tasks run host:test
 ```
 
 The repository keeps a major tag, `v1`, on `main` and moves it after each release. A change that breaks callers gets `v2`, and workflows move to it when they choose to.

@@ -66,6 +66,36 @@ A pull request saves nothing: no other one could read it, and a repository has 1
       Cargo.toml
 ```
 
+## report-main
+
+Pull requests run on Linux, and main also on macOS, so main can fail after a merge that looked right. This action follows each run on main:
+
+- A job that got no runner runs again, up to seven times. GitHub cancels a job after 15 minutes without a runner. Between 2026-12-23 and 2026-12-26 that happened to a third of the merges, which macOS never checked (T-0214).
+- When a job failed, it writes a comment in the pull request of the commit, with the jobs and the steps, and names the person who merged it.
+
+A workflow of its own starts it, because a run cannot start a job of itself again:
+
+```yaml
+name: Main
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: write
+
+jobs:
+  report:
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: JadeCommunity/Actions/report-main@v1
+```
+
 ## Tests
 
 `.github/workflows/ci.yml` runs the action from the checkout on macOS and on Linux against the project in `example/`, then runs one of its tasks. It also runs `cache-target` twice, and looks at the times of the files.

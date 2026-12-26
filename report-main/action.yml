@@ -1,0 +1,42 @@
+name: Report Main
+description: Runs the jobs of a run on main again that got no runner, and says in the merged pull request when others failed.
+
+runs:
+  using: composite
+  steps:
+    - name: Look at Jobs
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RUN: ${{ github.event.workflow_run.id }}
+        ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        COMMIT: ${{ github.event.workflow_run.head_sha }}
+        PERSON: ${{ github.event.workflow_run.actor.login }}
+        ADDRESS: ${{ github.event.workflow_run.html_url }}
+      run: |
+        jobs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs" --jq '.jobs[]')
+
+        # GitHub cancels a job that finds no runner in 15 minutes, before its first step. On busy days no macOS runner was
+        # free for a third of the merges, so main was not checked there.
+        for job in $(jq 'select(.conclusion == "cancelled" and (.steps | length) == 0).id' <<< "$jobs"); do
+          if [ "$ATTEMPT" -lt 8 ]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/actions/jobs/$job/rerun"
+          fi
+        done
+
+        failed=$(jq --raw-output 'select(.conclusion == "failure" or .conclusion == "timed_out") | "- \(.name): \([.steps[] | select(.conclusion == "failure").name] | join(", "))"' <<< "$jobs")
+        if [ -z "$failed" ]; then
+          exit
+        fi
+
+        pull_request=$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT/pulls" --jq '.[0].number // empty')
+        if [ -z "$pull_request" ]; then
+          echo "::error::The checks of main failed on $COMMIT, which has no pull request: $ADDRESS"
+          exit
+        fi
+
+        gh pr comment "$pull_request" --repo "$GITHUB_REPOSITORY" --body "@$PERSON The checks of main failed on $COMMIT, after the merge of this pull request.
+
+        $failed
+
+        $ADDRESS"

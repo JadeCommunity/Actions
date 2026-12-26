@@ -39,9 +39,36 @@ steps:
 
 The repository keeps a major tag, `v1`, on `main` and moves it after each release. A change that breaks callers gets `v2`, and workflows move to it when they choose to.
 
+## cache-target
+
+A composite action that keeps `target`, the build directory of Cargo, from one run to the next. It is for a repository whose builds take long and whose Rust seldom changes, such as the Application. sccache restores each crate, but not the build scripts, the links and the C code between them, and those took 165 s of its tests even when sccache had every crate (T-0214).
+
+1. It restores the directory of the last run on main with the same files, or the newest one.
+2. It gives an old time to each file that is the same as in that run. A checkout writes every file with the time of now, and Cargo compiles again what is newer than its build.
+3. At the end of a run on main, it saves the directory when a file of the build changed. When a lock file changed, main builds from nothing, so that what no build uses leaves the cache.
+
+A pull request saves nothing: no other one could read it, and a repository has 10 GB for all its caches.
+
+| Name | Default | Meaning |
+| --- | --- | --- |
+| `name` | | Tells the directories of the jobs of a workflow apart. |
+| `source-files` | | Glob patterns, one per line, of the files that the build reads besides the lock files. |
+| `lock-files` | `Cargo.lock`, `devenv.lock` | Glob patterns, one per line, of the files that pin the dependencies and the tools. |
+| `more-paths` | | What the build writes outside `target`, one path per line. |
+
+```yaml
+- name: Cache Target
+  uses: JadeCommunity/Actions/cache-target@v1
+  with:
+    name: tests
+    source-files: |
+      crates/**
+      Cargo.toml
+```
+
 ## Tests
 
-`.github/workflows/ci.yml` runs the action from the checkout on macOS and on Linux against the project in `example/`, then runs one of its tasks.
+`.github/workflows/ci.yml` runs the action from the checkout on macOS and on Linux against the project in `example/`, then runs one of its tasks. It also runs `cache-target` twice, and looks at the times of the files.
 
 ## License
 

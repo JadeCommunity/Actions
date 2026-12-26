@@ -1,0 +1,77 @@
+name: Cache Target
+description: Keeps the build directory of Cargo from one run to the next, so that a run compiles only what changed since the last run on main.
+
+inputs:
+  name:
+    description: Tells the build directories of the jobs of a workflow apart, because each job builds other things.
+    required: true
+  source-files:
+    description: Glob patterns, one per line, of every file that the build reads besides the lock files. A run on main saves the directory when one of them changed.
+    required: true
+  lock-files:
+    description: Glob patterns, one per line, of the files that pin the dependencies and the toolchain.
+    default: |
+      Cargo.lock
+      devenv.lock
+  more-paths:
+    description: What the build writes outside target, one path per line.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Name Cache
+      id: name
+      shell: bash
+      env:
+        PREFIX: target-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}
+        LOCK: ${{ hashFiles(inputs.lock-files) }}
+        SOURCES: ${{ hashFiles(inputs.source-files) }}
+      run: |
+        {
+          echo "any=$PREFIX-"
+          echo "same-lock=$PREFIX-${LOCK:0:16}-"
+          echo "exact=$PREFIX-${LOCK:0:16}-${SOURCES:0:16}"
+        } >> "$GITHUB_OUTPUT"
+
+    # Only main saves. A pull request cannot read the caches of another one, and each of these takes a part of the 10 GB
+    # that a repository has. With other dependencies, main starts from nothing, so that what no longer belongs to the
+    # build leaves the cache.
+    - name: Restore and Save Target
+      if: github.event_name == 'push'
+      uses: actions/cache@v4
+      with:
+        path: |
+          target
+          ${{ inputs.more-paths }}
+        key: ${{ steps.name.outputs.exact }}
+        restore-keys: ${{ steps.name.outputs.same-lock }}
+
+    - name: Restore Target
+      if: github.event_name != 'push'
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          target
+          ${{ inputs.more-paths }}
+        key: ${{ steps.name.outputs.exact }}
+        restore-keys: |
+          ${{ steps.name.outputs.same-lock }}
+          ${{ steps.name.outputs.any }}
+
+    # Cargo compiles a crate again when one of its files is newer than the last build, and a checkout writes every file
+    # now. So a file that is the same as in the build that was restored gets an old time.
+    - name: Give Old Times to Known Files
+      shell: bash
+      run: |
+        export LC_ALL=C
+        sources=target/sources
+        mkdir -p target
+        git ls-tree -r HEAD | sort > "$sources.new"
+
+        if [ -f "$sources" ]; then
+          comm -12 "$sources" "$sources.new" | cut -f 2 | tr '\n' '\0' | xargs -0 touch -h -t 200001010000
+          echo "$(comm -13 "$sources" "$sources.new" | wc -l) files differ from the build that was restored"
+        fi
+
+        mv "$sources.new" "$sources"

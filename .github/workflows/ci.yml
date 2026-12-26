@@ -43,3 +43,30 @@ jobs:
       - name: Run Example Task
         working-directory: example
         run: devenv tasks run example:hello
+
+      - name: Cache Target
+        uses: ./cache-target
+        with:
+          name: example
+          source-files: README.md
+          lock-files: example/devenv.lock
+
+      # The second run finds the list of the files of the first one, as after a restored build. One of them differs since.
+      - name: Change List of Files
+        run: |
+          grep -q README.md target/sources
+          sed 's/^.*\tREADME.md$/another\tREADME.md/' target/sources | LC_ALL=C sort > "$RUNNER_TEMP/sources"
+          mv "$RUNNER_TEMP/sources" target/sources
+
+      - name: Cache Target Again
+        uses: ./cache-target
+        with:
+          name: example
+          source-files: README.md
+          lock-files: example/devenv.lock
+
+      - name: Check Times
+        run: |
+          touch -t 200101010000 "$RUNNER_TEMP/limit"
+          test -z "$(find LICENSE example/devenv.nix -newer "$RUNNER_TEMP/limit")"
+          test -n "$(find README.md -newer "$RUNNER_TEMP/limit")"
